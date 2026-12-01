@@ -12,7 +12,7 @@ import { prisma } from '../lib/prisma.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 
-import { createHmac, randomInt } from 'crypto';
+import { createHmac, randomInt, timingSafeEqual } from 'crypto';
 import { FindAllQuery } from '../common/dto/find-all-query.dto.js';
 import { PaginatedResult } from '../common/interfaces/pagination.interface.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -378,6 +378,20 @@ export class UsersService {
     }
   }
 
+  private compareHash(
+    inputHash: string,
+    storedHash: string,
+  ): boolean {
+    const input = Buffer.from(inputHash, 'hex');
+    const stored = Buffer.from(storedHash, 'hex');
+
+    if (input.length !== stored.length) {
+      return false;
+    }
+
+    return timingSafeEqual(input, stored);
+  }
+
   private getOtpKey(userId: number, type: OtpType) {
     return `otp:${type}:${userId}`;
   }
@@ -390,16 +404,23 @@ export class UsersService {
     return `otp:attempts:${type}:${userId}`;
   }
 
-  private hashOtp(otp: string) {
-    return createHmac('sha256', process.env.OTP_SECRET!)
-      .update(otp)
+  private hashOtp(
+    otp: string,
+    userId: number,
+    type: OtpType,
+  ) {
+    return createHmac(
+      'sha256',
+      process.env.OTP_SECRET!,
+    )
+      .update(`${userId}:${type}:${otp}`)
       .digest('hex');
   }
 
   // Gửi OTP
   async sendOtp(id: string, dto: SendOtpDto) {
     const userId = Number(id)
-    
+
     const user = await prisma.users.findUnique({
       where: { id: userId },
     });
@@ -450,10 +471,15 @@ export class UsersService {
     }
 
     const otp = randomInt(100000, 1000000).toString();
+    const otpHash = this.hashOtp(
+      otp,
+      userId,
+      type,
+    );
 
     await redis.set(
       otpKey,
-      this.hashOtp(otp),
+      otpHash,
       'EX',
       this.OTP_EXPIRES,
     );
@@ -518,9 +544,13 @@ export class UsersService {
       throw new BadRequestException('Bạn đã nhập sai OTP quá số lần cho phép');
     }
 
-    const inputOtpHash = this.hashOtp(otp);
+    const inputOtpHash = this.hashOtp(
+      otp,
+      userId,
+      type,
+    );
 
-    if (inputOtpHash !== storedOtpHash) {
+    if (!this.compareHash(inputOtpHash, storedOtpHash)) {
       const newAttempts = await redis.incr(attemptKey);
 
       if (newAttempts === 1) {

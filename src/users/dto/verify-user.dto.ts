@@ -14,6 +14,11 @@ export enum OtpType {
 export class SendOtpDto {
     @IsEnum(OtpType)
     type: OtpType;
+
+    @IsString()
+    @IsNotEmpty()
+    userId: string;
+
 }
 
 export class VerifyOtpDto {
