@@ -337,8 +337,6 @@ export class UsersService {
         };
       });
 
-      console.log('[REGISTER] STEP 4: User created:', user.id.toString());
-
       // STEP 5: Generate JWT
       const payload = {
         sub: user.id.toString(),
@@ -348,8 +346,6 @@ export class UsersService {
       };
 
       const accessToken = await this.jwtService.signAsync(payload);
-
-      console.log('[REGISTER] STEP 5: JWT generated');
 
       // STEP 6: Remove password_hash
       const {
@@ -515,7 +511,8 @@ export class UsersService {
 
   // Xác thực OTP
   async verifyOtp(id: string, dto: VerifyOtpDto) {
-    const userId = Number(id)
+    const userId = Number(id);
+
     const user = await prisma.users.findUnique({
       where: { id: userId },
     });
@@ -525,7 +522,6 @@ export class UsersService {
     }
 
     const { type, otp } = dto;
-
     const isEmail = type === OtpType.EMAIL;
 
     const verifiedAt = isEmail
@@ -533,69 +529,112 @@ export class UsersService {
       : user.phone_verified_at;
 
     if (verifiedAt) {
-      throw new BadRequestException('Thông tin đã được xác thực');
+      throw new BadRequestException(
+        isEmail
+          ? 'Email đã được xác thực'
+          : 'Số điện thoại đã được xác thực',
+      );
     }
 
-    const redis = this.redisService.getClient();
+    const storageKey = `${userId}:${type}`;
 
-    const otpKey = this.getOtpKey(userId, type);
-    const attemptKey = this.getAttemptKey(userId, type);
+    // Lấy OTP đã lưu
+    const storedOtp = this.otpStorage.get(storageKey);
 
-    const storedOtpHash = await redis.get(otpKey);
-
-    if (!storedOtpHash) {
-      throw new BadRequestException('OTP đã hết hạn hoặc không tồn tại');
+    if (!storedOtp) {
+      throw new BadRequestException(
+        'OTP không tồn tại hoặc đã được sử dụng',
+      );
     }
 
-    const attempts = Number(await redis.get(attemptKey) || 0);
+    const now = Date.now();
 
-    if (attempts >= this.OTP_MAX_ATTEMPTS) {
-      await redis.del(otpKey, attemptKey);
-      throw new BadRequestException('Bạn đã nhập sai OTP quá số lần cho phép');
+    // Kiểm tra hết hạn
+    if (now > storedOtp.expiresAt) {
+      this.otpStorage.delete(storageKey);
+
+      throw new BadRequestException('OTP đã hết hạn');
     }
 
-    const inputOtpHash = this.hashOtp(
-      otp,
-      userId,
-      type,
-    );
+    // Giới hạn số lần nhập sai
+    const MAX_ATTEMPTS = 5;
 
-    if (!this.compareHash(inputOtpHash, storedOtpHash)) {
-      const newAttempts = await redis.incr(attemptKey);
+    if (storedOtp.attempts >= MAX_ATTEMPTS) {
+      this.otpStorage.delete(storageKey);
 
-      if (newAttempts === 1) {
-        await redis.expire(attemptKey, this.OTP_EXPIRES);
+      throw new BadRequestException(
+        'Bạn đã nhập sai OTP quá số lần cho phép. Vui lòng gửi lại mã mới',
+      );
+    }
+
+    // Hash OTP người dùng nhập
+    const otpHash = this.hashOtp(otp, userId, type);
+
+    // So sánh hash
+    if (otpHash !== storedOtp.otpHash) {
+      storedOtp.attempts += 1;
+
+      if (storedOtp.attempts >= MAX_ATTEMPTS) {
+        this.otpStorage.delete(storageKey);
+
+        throw new BadRequestException(
+          'Bạn đã nhập sai OTP quá số lần cho phép. Vui lòng gửi lại mã mới',
+        );
       }
 
-      if (newAttempts >= this.OTP_MAX_ATTEMPTS) {
-        await redis.del(otpKey, attemptKey);
-        throw new BadRequestException('Bạn đã nhập sai OTP quá số lần cho phép');
-      }
-
-      throw new BadRequestException('Mã OTP không chính xác');
+      throw new BadRequestException(
+        `OTP không chính xác. Bạn còn ${MAX_ATTEMPTS - storedOtp.attempts} lần thử`,
+      );
     }
 
-    // Xóa OTP sau khi xác thực thành công
-    await redis.del(otpKey, attemptKey);
-
-    const updatedUser = await prisma.users.update({
+    // Cập nhật trạng thái xác thực
+    await prisma.users.update({
       where: { id: userId },
       data: isEmail
         ? { email_verified_at: new Date() }
         : { phone_verified_at: new Date() },
-      select: {
-        id: true,
-        email_verified_at: true,
-        phone_verified_at: true,
+    });
+
+    // Xóa OTP sau khi xác thực thành công
+    this.otpStorage.delete(storageKey);
+
+    const role = await prisma.user_roles.findFirst({
+      where: {
+        user_id: user.id,
+      },
+      include: {
+        roles: true,
       },
     });
 
+    console.log('[LOGIN] STEP 4: Role:', role);
+
+    const payload = {
+      sub: user.id.toString(),
+      email: user.email,
+      full_name: user.full_name,
+      role: role?.roles?.code ?? null,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload);
+
+    console.log('[LOGIN] STEP 5: JWT generated');
+
+    const { password_hash, ...userInfo } = user;
+
     return {
-      message: 'Xác thực thành công',
-      user: updatedUser,
+      success: true,
+      message: 'Login successful',
+      access_token: accessToken,
+      token_type: 'Bearer' as const,
+      expires_in: 3600,
+      user: {
+        ...userInfo,
+        id: userInfo.id.toString(),
+      },
+      status: 200
     };
   }
-
 
   async sendRentalContract(
     tenantId: bigint,
