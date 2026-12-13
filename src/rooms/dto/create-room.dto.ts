@@ -1,5 +1,5 @@
 import { Transform, Type } from "class-transformer";
-import { IsArray, IsDateString, IsInt, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsDate, IsDateString, IsInt, IsNumber, IsOptional, IsString } from "class-validator";
 
 export class CreateRoomDto {
     @IsNumber()
@@ -62,7 +62,6 @@ export class CreateRoomDto {
         }
     })
     @IsArray()
-    @Type(() => Number)
     @IsInt({ each: true })
     amenity_ids?: number[];
 
@@ -97,8 +96,13 @@ export class CreateRoomDto {
     floor_no?: number | null;
 
     @IsOptional()
-    @IsDateString()
-    available_from?: string | null;
+    @Transform(({ value }) => {
+        if (!value) return null;
+
+        return new Date(`${value}T00:00:00.000Z`);
+    })
+    @IsDate()
+    available_from?: Date | null;
 
     @IsOptional()
     @Type(() => Number)

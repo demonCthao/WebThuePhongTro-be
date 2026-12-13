@@ -25,7 +25,6 @@ export class RoomsController {
   )
   create(
     @Body() createRoomDto: CreateRoomDto,
-
     @UploadedFiles()
     files: Express.Multer.File[],
     @CurrentUser('id') userId: string,

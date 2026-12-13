@@ -27,7 +27,19 @@ export class WardsService {
     });
   }
 
-  async findAll({
+  async findAll(): Promise<{ list: WardsSafe[] }> {
+    const [list] = await prisma.$transaction([
+      prisma.wards.findMany({
+        orderBy: {
+          id: 'desc',
+        },
+      }),
+    ]);
+
+    return { list }
+  }
+
+  async findProvincesWithPagination ({
     name = "",
     code = "",
     pageIndex = 1,

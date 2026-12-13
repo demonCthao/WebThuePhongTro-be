@@ -1,8 +1,15 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+
+import {
+    Injectable,
+    InternalServerErrorException,
+    Logger,
+} from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 
 @Injectable()
 export class MailService {
+    private readonly logger = new Logger(MailService.name);
+
     private readonly transporter = nodemailer.createTransport({
         host: process.env.MAIL_HOST,
         port: Number(process.env.MAIL_PORT),
@@ -15,7 +22,13 @@ export class MailService {
 
     async sendVerificationOtp(email: string, otp: string) {
         try {
-            await this.transporter.sendMail({
+            this.logger.log('STEP 1: Starting SMTP connection');
+
+            await this.transporter.verify();
+
+            this.logger.log('STEP 2: SMTP connection successful');
+
+            const response = await this.transporter.sendMail({
                 from: process.env.MAIL_FROM,
                 to: email,
                 subject: 'Xác thực địa chỉ email',
@@ -29,9 +42,17 @@ export class MailService {
         `,
             });
 
+            this.logger.log(
+                `STEP 3: Email sent successfully: ${response.messageId}`,
+            );
+
             return { success: true };
-        } catch {
-            throw new InternalServerErrorException('Không thể gửi email OTP');
+        } catch (error: any) {
+            this.logger.error('MAIL ERROR:', error.stack || error.message);
+
+            throw new InternalServerErrorException(
+                'Không thể gửi email OTP',
+            );
         }
     }
 }

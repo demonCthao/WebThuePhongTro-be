@@ -43,6 +43,8 @@ export class RoomsService {
     private readonly uploadsService: UploadsService,
   ) { }
 
+
+
   async create(
     ownerId: bigint,
     createRoomDto: CreateRoomDto,
@@ -58,7 +60,107 @@ export class RoomsService {
         );
       }
 
-      // 2. Kiểm tra và upload ảnh
+      // 2. Tách amenity_ids khỏi dữ liệu phòng
+      const {
+        amenity_ids,
+        available_from,
+        ...roomFields
+      } = createRoomDto;
+
+      // 3. Kiểm tra tỉnh/thành phố
+      const province = await prisma.provinces.findUnique({
+        where: {
+          id: Number(createRoomDto.province_id),
+        },
+      });
+
+      if (!province) {
+        throw new BadRequestException(
+          'Tỉnh/thành phố không tồn tại',
+        );
+      }
+
+      // 4. Kiểm tra phường/xã thuộc tỉnh/thành phố
+      const ward = await prisma.wards.findFirst({
+        where: {
+          id: Number(createRoomDto.ward_id),
+          province_id: Number(createRoomDto.province_id),
+        },
+      });
+
+      if (!ward) {
+        throw new BadRequestException(
+          'Phường/xã không tồn tại hoặc không thuộc tỉnh/thành phố đã chọn',
+        );
+      }
+
+      // 5. Parse amenity_ids
+      let amenityIds: number[] = [];
+
+      if (amenity_ids !== undefined) {
+        try {
+          const parsed =
+            typeof amenity_ids === 'string'
+              ? JSON.parse(amenity_ids)
+              : amenity_ids;
+
+          if (
+            !Array.isArray(parsed) ||
+            !parsed.every(
+              (item) =>
+                (typeof item === 'number' ||
+                  (typeof item === 'string' && /^\d+$/.test(item))) &&
+                Number.isSafeInteger(Number(item)) &&
+                Number(item) > 0,
+            )
+          ) {
+            throw new Error('Invalid amenity IDs');
+          }
+
+          amenityIds = [
+            ...new Set(parsed.map(Number)),
+          ];
+        } catch {
+          throw new BadRequestException(
+            'Danh sách tiện ích không hợp lệ',
+          );
+        }
+      }
+
+      // 6. Kiểm tra tiện ích tồn tại
+      if (amenityIds.length > 0) {
+        const existingAmenities =
+          await prisma.amenities.findMany({
+            where: {
+              id: {
+                in: amenityIds,
+              },
+            },
+            select: {
+              id: true,
+            },
+          });
+
+        const existingIds = new Set(
+          existingAmenities.map((item) => item.id),
+        );
+
+        const invalidIds = amenityIds.filter(
+          (id) => !existingIds.has(id),
+        );
+
+        if (invalidIds.length > 0) {
+          throw new BadRequestException(
+            `Tiện ích không tồn tại: ${invalidIds.join(', ')}`,
+          );
+        }
+      }
+
+      const availableFromDate = available_from
+        ? new Date(`${available_from}T00:00:00.000Z`)
+        : null;
+
+      // 8. Kiểm tra và upload ảnh
       for (const file of files) {
         if (!file?.buffer || !file.size) {
           throw new BadRequestException(
@@ -73,8 +175,9 @@ export class RoomsService {
         }
 
         if (
-          !['image/jpeg', 'image/png', 'image/webp']
-            .includes(file.mimetype)
+          !['image/jpeg', 'image/png', 'image/webp'].includes(
+            file.mimetype,
+          )
         ) {
           throw new BadRequestException(
             'Chỉ chấp nhận JPEG, PNG, WebP',
@@ -87,16 +190,24 @@ export class RoomsService {
         uploadedFiles.push(uploaded);
       }
 
-      // 3. Tạo room và room_media
+      // 9. Chuẩn bị dữ liệu tạo phòng
       const roomData: Prisma.roomsUncheckedCreateInput = {
-        ...createRoomDto,
+        ...roomFields,
         owner_id: ownerId,
-        // Các trường địa chỉ bắt buộc
-        province_id: createRoomDto.province_id,
-        ward_id: createRoomDto.ward_id,
+        province_id: Number(createRoomDto.province_id),
+        ward_id: Number(createRoomDto.ward_id),
         street_address: createRoomDto.street_address,
         full_address: createRoomDto.full_address,
+        available_from: available_from,
 
+        // Tạo tiện ích
+        room_amenities: {
+          create: amenityIds.map((amenityId) => ({
+            amenity_id: amenityId,
+          })),
+        },
+
+        // Tạo hình ảnh
         room_media: {
           create: uploadedFiles.map((file, index) => ({
             kind: 'image',
@@ -108,6 +219,7 @@ export class RoomsService {
         },
       };
 
+      // 10. Tạo phòng
       const room = await prisma.rooms.create({
         data: roomData,
         include: {
@@ -116,13 +228,14 @@ export class RoomsService {
               sort_order: 'asc',
             },
           },
+          room_amenities: true,
           room_categories: true,
         },
       });
 
       return room;
     } catch (error) {
-      // 4. Database thất bại -> Xóa các file đã upload
+      // 11. Nếu tạo phòng thất bại -> Xóa ảnh đã upload
       await Promise.allSettled(
         uploadedFiles.map((file) =>
           this.uploadsService.deleteFile(file.filename),

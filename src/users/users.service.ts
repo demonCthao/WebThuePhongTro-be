@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -39,7 +40,15 @@ export class UsersService {
     private readonly smsService: SmsService,
   ) { }
 
-
+  private otpStorage = new Map<
+    string,
+    {
+      otpHash: string;
+      expiresAt: number;
+      lastSent: number;
+      attempts: number;
+    }
+  >();
   private readonly OTP_EXPIRES = 300; // 5 phút
   private readonly OTP_COOLDOWN = 60; // 60 giây
   private readonly OTP_MAX_ATTEMPTS = 5;
@@ -419,7 +428,7 @@ export class UsersService {
 
   // Gửi OTP
   async sendOtp(id: string, dto: SendOtpDto) {
-    const userId = Number(id)
+    const userId = Number(id);
 
     const user = await prisma.users.findUnique({
       where: { id: userId },
@@ -430,9 +439,10 @@ export class UsersService {
     }
 
     const { type } = dto;
-
     const isEmail = type === OtpType.EMAIL;
+
     const destination = isEmail ? user.email : user.phone;
+
     const verifiedAt = isEmail
       ? user.email_verified_at
       : user.phone_verified_at;
@@ -449,42 +459,34 @@ export class UsersService {
       );
     }
 
-    const redis = this.redisService.getClient();
+    const storageKey = `${userId}:${type}`;
 
-    const cooldownKey = this.getCooldownKey(userId, type);
-    const otpKey = this.getOtpKey(userId, type);
-    const attemptKey = this.getAttemptKey(userId, type);
+    // Kiểm tra cooldown
+    const existingOtp = this.otpStorage.get(storageKey);
 
-    // Chỉ cho gửi lại sau 60 giây
-    const canSend = await redis.set(
-      cooldownKey,
-      '1',
-      'EX',
-      this.OTP_COOLDOWN,
-      'NX',
-    );
+    const now = Date.now();
 
-    if (!canSend) {
+    if (
+      existingOtp &&
+      now - existingOtp.lastSent < this.OTP_COOLDOWN * 1000
+    ) {
       throw new BadRequestException(
         'Vui lòng chờ 60 giây trước khi gửi lại OTP',
       );
     }
 
+    // Tạo OTP
     const otp = randomInt(100000, 1000000).toString();
-    const otpHash = this.hashOtp(
-      otp,
-      userId,
-      type,
-    );
 
-    await redis.set(
-      otpKey,
+    const otpHash = this.hashOtp(otp, userId, type);
+
+    // Lưu OTP vào RAM
+    this.otpStorage.set(storageKey, {
       otpHash,
-      'EX',
-      this.OTP_EXPIRES,
-    );
-
-    await redis.del(attemptKey);
+      expiresAt: now + this.OTP_EXPIRES * 1000,
+      lastSent: now,
+      attempts: 0,
+    });
 
     try {
       if (isEmail) {
@@ -493,8 +495,14 @@ export class UsersService {
         await this.smsService.sendVerificationOtp(destination, otp);
       }
     } catch (error) {
-      await redis.del(otpKey, cooldownKey);
-      throw error;
+      // Chỉ xóa nếu OTP vẫn là OTP của request hiện tại
+      if (this.otpStorage.get(storageKey)?.otpHash === otpHash) {
+        this.otpStorage.delete(storageKey);
+      }
+
+      throw new InternalServerErrorException(
+        'Không thể gửi OTP',
+      );
     }
 
     return {

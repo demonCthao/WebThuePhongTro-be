@@ -6,16 +6,21 @@ import { UpdateWardDto } from './dto/update-ward.dto.js';
 
 @Controller('wards')
 export class WardsController {
-  constructor(private readonly wardsService: WardsService) {}
+  constructor(private readonly wardsService: WardsService) { }
 
   @Post()
   create(@Body() createWardDto: CreateWardDto) {
     return this.wardsService.create(createWardDto);
   }
 
+  @Get("/all")
+  findAll() {
+    return this.wardsService.findAll();
+  }
+
   @Get()
-  findAll(@Query() query: FindAllWardQuery) {
-    return this.wardsService.findAll(query);
+  findWardsWithPagination(@Query() query: FindAllWardQuery) {
+    return this.wardsService.findProvincesWithPagination(query);
   }
 
   @Get(':id')
