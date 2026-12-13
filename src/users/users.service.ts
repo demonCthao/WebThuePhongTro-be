@@ -22,6 +22,7 @@ import { OtpType, SendOtpDto, VerifyOtpDto } from './dto/verify-user.dto.js';
 import { RedisService } from './redis.service.js';
 import { MailService } from './email.service.js';
 import { SmsService } from './sms.service.js';
+import { RentalContractPdfService } from './rental-contract-pdf.service.js';
 
 type UsersSafe = Prisma.usersGetPayload<{}>;
 
@@ -38,6 +39,7 @@ export class UsersService {
     private readonly redisService: RedisService,
     private readonly mailService: MailService,
     private readonly smsService: SmsService,
+    private readonly rentalContractPdfService: RentalContractPdfService,
   ) { }
 
   private otpStorage = new Map<
@@ -593,4 +595,19 @@ export class UsersService {
       user: updatedUser,
     };
   }
+
+
+  async sendRentalContract(
+    tenantId: bigint,
+    roomId: bigint,
+  ) {
+    try {
+      this.mailService.sendRentalContract(tenantId, roomId)
+    } catch (error) {
+      throw new InternalServerErrorException(
+        'Không thể gửi hợp đồng qua email',
+      );
+    }
+  }
+
 }
