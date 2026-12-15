@@ -670,6 +670,10 @@ export class RoomsService {
             contact_phone: dto.contact_phone,
           }),
 
+          ...(dto.contact_email !== undefined && {
+            contact_email: dto.contact_email,
+          }),
+
           ...(dto.zalo_phone !== undefined && {
             zalo_phone: dto.zalo_phone,
           }),

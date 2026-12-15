@@ -12,6 +12,7 @@ import * as path from 'path';
 import { join } from 'path';
 import { prisma } from '../lib/prisma.js';
 import { buildRentalContractPdf } from './rental-contract.pdf.js';
+import { viewing_appointments } from '../generated/prisma/client.js';
 
 
 @Injectable()
@@ -176,11 +177,6 @@ export class MailService {
     // 4. GENERATE RENTAL CONTRACT PDF
     // ==========================================
 
-    // Dán vào service (thay cho generateRentalContractPdf và sendRentalContract cũ).
-    // Thêm ở đầu file:
-    //   import * as path from 'path';
-    //   import { buildRentalContractPdf } from './rental-contract.pdf';
-
     private async generateRentalContractPdf(
         tenantId: bigint,
         roomId: bigint,
@@ -225,7 +221,16 @@ export class MailService {
             },
         );
 
-        return { pdf, email: tenant.email, fullName: tenant.full_name };
+        return {
+            pdf,
+            tenant: { email: tenant.email, fullName: tenant.full_name },
+            landlord: {
+                // contact_email là email liên hệ riêng của tin phòng, có thể để trống
+                email: room.contact_email?.trim() || null,
+                fullName: room.users_rooms_owner_idTousers.full_name,
+                contactName: room.contact_name?.trim() || null,
+            },
+        };
     }
 
     // ==========================================
@@ -234,30 +239,67 @@ export class MailService {
 
     async sendRentalContract(tenantId: bigint, roomId: bigint) {
         try {
-            const { pdf, email, fullName } =
+            const { pdf, tenant, landlord } =
                 await this.generateRentalContractPdf(tenantId, roomId);
 
-            const response = await this.transporter.sendMail({
-                from: process.env.MAIL_FROM,
-                to: email,
-                subject: 'Hợp đồng cho thuê nhà - ThueTro',
-                html: `
-                    <p>Xin chào ${fullName},</p>
-                    <p>ThueTro gửi bạn hợp đồng cho thuê nhà trong file PDF đính kèm.</p>
-                    <p>Trân trọng,<br/>ThueTro</p>
-                `,
-                attachments: [
-                    {
-                        filename: `Hop-dong-cho-thue-nha-${roomId}.pdf`,
-                        content: pdf,
-                        contentType: 'application/pdf',
-                    },
-                ],
-            });
+            const filename = `Hop-dong-cho-thue-nha-${roomId}.pdf`;
 
-            this.logger.log(`Rental contract sent: ${response.messageId}`);
+            // Người thuê luôn nhận; chủ phòng chỉ nhận khi có contact_email
+            // và email đó khác email người thuê (tránh gửi trùng 2 lần).
+            const recipients = [{ email: tenant.email, fullName: tenant.fullName }];
+            if (
+                landlord.email &&
+                landlord.email.toLowerCase() !== tenant.email.toLowerCase()
+            ) {
+                recipients.push({ email: landlord.email, fullName: landlord.fullName });
+            }
 
-            return { success: true, message: 'Gửi hợp đồng thuê phòng thành công' };
+            // Gửi riêng từng mail để lỗi ở một bên không làm hỏng bên kia
+            const results = await Promise.allSettled(
+                recipients.map((r, index) =>
+                    this.transporter.sendMail({
+                        from: process.env.MAIL_FROM,
+                        to: r.email,
+                        subject: 'Hợp đồng cho thuê nhà - ThueTro',
+                        html: `
+                            <p>Xin chào ${index == 0? r.fullName: landlord.contactName},</p>
+                            <p>ThueTro gửi bạn hợp đồng cho thuê nhà trong file PDF đính kèm.</p>
+                            <p>Trân trọng,<br/>ThueTro</p>
+                        `,
+                        attachments: [
+                            {
+                                filename,
+                                content: pdf,
+                                contentType: 'application/pdf',
+                            },
+                        ],
+                    }),
+                ),
+            );
+
+            // results[0] là mail của người thuê: bắt buộc phải gửi được
+            const tenantResult = results[0];
+            if (tenantResult.status === 'rejected') throw tenantResult.reason;
+            this.logger.log(`Rental contract sent to tenant: ${tenantResult.value.messageId}`);
+
+            // results[1] (nếu có) là mail của chủ phòng: lỗi thì chỉ ghi log
+            let sentToLandlord = false;
+            if (results[1]) {
+                if (results[1].status === 'fulfilled') {
+                    sentToLandlord = true;
+                    this.logger.log(`Rental contract sent to landlord: ${results[1].value.messageId}`);
+                } else {
+                    this.logger.warn(
+                        `Không gửi được hợp đồng tới contact_email của phòng ${roomId}: ${results[1].reason?.message}`,
+                    );
+                }
+            }
+
+            return {
+                success: true,
+                message: 'Gửi hợp đồng thuê phòng thành công',
+                sentToLandlord,
+            };
         } catch (error: any) {
             this.logger.error('RENTAL CONTRACT ERROR:', error.stack || error.message);
 
@@ -273,4 +315,96 @@ export class MailService {
             );
         }
     }
+
+    async sendViewingAppointmentEmails(
+        appointment: viewing_appointments,
+        scheduledAt: string, // chuỗi người dùng chọn, ví dụ "2026-12-20T09:00"
+    ) {
+        try {
+            const [room, seeker] = await Promise.all([
+                prisma.rooms.findUnique({
+                    where: { id: appointment.room_id },
+                    select: { title: true, full_address: true, contact_name: true, contact_email: true },
+                }),
+                prisma.users.findUnique({
+                    where: { id: appointment.seeker_id },
+                    select: { full_name: true, email: true },
+                }),
+            ]);
+
+            if (!room || !seeker) return;
+
+            const time = this.formatAppointmentTime(scheduledAt);
+            const e = this.escapeHtml;
+
+            const info = `
+      <ul>
+        <li><b>Phòng:</b> ${e(room.title)}</li>
+        <li><b>Địa chỉ:</b> ${e(room.full_address)}</li>
+        <li><b>Thời gian xem phòng:</b> ${e(time)}</li>
+        ${appointment.contact_phone ? `<li><b>SĐT liên hệ:</b> ${e(appointment.contact_phone)}</li>` : ''}
+        ${appointment.seeker_note ? `<li><b>Ghi chú:</b> ${e(appointment.seeker_note)}</li>` : ''}
+      </ul>`;
+
+            const mails: { to: string; subject: string; html: string }[] = [];
+
+            // 1) Mail xác nhận cho người đặt lịch (tài khoản hiện tại)
+            if (seeker.email) {
+                mails.push({
+                    to: seeker.email,
+                    subject: 'Xác nhận đặt lịch xem phòng - ThueTro',
+                    html: `
+          <p>Xin chào ${e(seeker.full_name)} và ${e(room.contact_name)},</p>
+          <p>Bạn đã đặt lịch xem phòng thành công. Lịch hẹn đang chờ chủ phòng xác nhận.</p>
+          ${info}
+          <p>Trân trọng,<br/>ThueTro</p>`,
+                });
+            } else {
+                this.logger.warn(`Người đặt lịch ${appointment.seeker_id} chưa có email, bỏ qua mail xác nhận`);
+            }
+
+            // 2) Mail báo cho chủ phòng qua contact_email (nếu có, và không trùng mail người đặt)
+            const landlordEmail = room.contact_email?.trim();
+            if (landlordEmail && landlordEmail.toLowerCase() !== seeker.email?.toLowerCase()) {
+                mails.push({
+                    to: landlordEmail,
+                    subject: 'Có lịch hẹn xem phòng mới - ThueTro',
+                    html: `
+          <p>Xin chào ${e(room.contact_name)},</p>
+          <p>Có khách vừa đặt lịch xem phòng của bạn: <b>${e(seeker.full_name)}</b>.</p>
+          ${info}
+          <p>Vui lòng đăng nhập ThueTro để xác nhận lịch hẹn.</p>
+          <p>Trân trọng,<br/>ThueTro</p>`,
+                });
+            }
+
+            // Gửi riêng từng mail, lỗi bên nào chỉ ghi log bên đó
+            const results = await Promise.allSettled(
+                mails.map((m) =>
+                    this.transporter.sendMail({ from: process.env.MAIL_FROM, ...m }),
+                ),
+            );
+
+            results.forEach((r, i) => {
+                if (r.status === 'fulfilled') {
+                    this.logger.log(`Viewing appointment mail sent to ${mails[i].to}: ${r.value.messageId}`);
+                } else {
+                    this.logger.error(`Gửi mail lịch hẹn tới ${mails[i].to} thất bại: ${r.reason?.message}`);
+                }
+            });
+        } catch (error: any) {
+            this.logger.error('VIEWING APPOINTMENT MAIL ERROR:', error.stack || error.message);
+        }
+    }
+
+    // "2026-12-20T09:00" -> "09:00 ngày 20/12/2026" (lấy đúng giờ người dùng đã chọn, không lệch múi giờ)
+    private formatAppointmentTime(value: string): string {
+        const m = value.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+        return m ? `${m[4]}:${m[5]} ngày ${m[3]}/${m[2]}/${m[1]}` : value;
+    }
+
+    private escapeHtml = (s: string) =>
+        String(s).replace(/[&<>"']/g, (c) => (
+            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!
+        ));
 }

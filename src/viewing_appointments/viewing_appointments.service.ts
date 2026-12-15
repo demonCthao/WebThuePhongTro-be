@@ -11,15 +11,17 @@ import { UpdateViewingAppointmentDto } from './dto/update-viewing_appointment.dt
 
 import { FindAllQuery } from '../common/dto/find-all-query.dto.js';
 import { PaginatedResult } from '../common/interfaces/pagination.interface.js';
+import { MailService } from '../users/email.service.js';
 
 type ViewingAppointmentsSafe = Prisma.viewing_appointmentsGetPayload<{}>;
 
 @Injectable()
 export class ViewingAppointmentsService {
-  create(createViewingAppointmentDto: CreateViewingAppointmentDto) {
+ constructor(private readonly mailService: MailService) { }
+  async create(createViewingAppointmentDto: CreateViewingAppointmentDto) {
     const { room_id, seeker_id, scheduled_at, ...data } = createViewingAppointmentDto;
 
-    return prisma.viewing_appointments.create({
+    const appointment = await prisma.viewing_appointments.create({
       data: {
         ...data,
         scheduled_at: new Date(`${scheduled_at}:00`),
@@ -35,6 +37,11 @@ export class ViewingAppointmentsService {
         },
       },
     });
+
+    // Lịch đã lưu xong. Gửi mail chạy nền, lỗi mail không làm hỏng việc đặt lịch.
+    void this.mailService.sendViewingAppointmentEmails(appointment, scheduled_at);
+
+    return appointment;
   }
 
   async findAll({

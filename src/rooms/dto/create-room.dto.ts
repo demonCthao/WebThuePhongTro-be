@@ -43,6 +43,9 @@ export class CreateRoomDto {
     @IsString()
     contact_phone: string;
 
+    @IsString()
+    contact_email: string;
+
     @IsOptional()
     @IsString()
     zalo_phone?: string | null;
