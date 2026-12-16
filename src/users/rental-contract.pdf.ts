@@ -3,6 +3,7 @@ import PDFDocument = require('pdfkit');
 export interface PartyInfo {
     fullName?: string | null;
     idNumber?: string | null;
+    phone?: string | null;
     idIssuedDate?: Date | null;
     idIssuedPlace?: string | null;
     address?: string | null;
@@ -77,6 +78,7 @@ export function buildRentalContractPdf(
             line(`Ông (bà): ${fill(p.fullName, 90)}`);
             line(`CMND số: ${fill(p.idNumber, 24)} Ngày cấp: ${date(p.idIssuedDate, 18)} Nơi cấp: ${fill(p.idIssuedPlace, 24)}`);
             line(`Địa chỉ: ${fill(p.address, 90)}`);
+            line(`Số điện thoại: ${fill(p.phone, 30)}`);
         };
 
         // QUỐC HIỆU, TIÊU ĐỀ

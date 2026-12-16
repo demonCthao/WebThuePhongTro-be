@@ -184,16 +184,10 @@ export class MailService {
         const [tenant, room] = await Promise.all([
             prisma.users.findUnique({
                 where: { id: tenantId },
-                select: { full_name: true, email: true },
+                select: { full_name: true, email: true, phone: true },
             }),
             prisma.rooms.findUnique({
                 where: { id: roomId },
-                include: {
-                    // Bên A lấy theo tài khoản chủ phòng
-                    users_rooms_owner_idTousers: {
-                        select: { full_name: true },
-                    },
-                },
             }),
         ]);
 
@@ -205,8 +199,10 @@ export class MailService {
 
         const pdf = await buildRentalContractPdf(
             {
-                landlord: { fullName: room.users_rooms_owner_idTousers.full_name },
-                tenant: { fullName: tenant.full_name },
+                // Bên A (cho thuê) = người liên hệ của tin phòng
+                landlord: { fullName: room.contact_name, phone: room.contact_phone },
+                // Bên B (thuê nhà) = tài khoản đang thuê
+                tenant: { fullName: tenant.full_name, phone: tenant.phone },
                 houseNumber: room.street_address,
                 address: room.full_address,
                 indoorArea: Number(room.area_m2).toLocaleString('vi-VN'),
@@ -225,9 +221,8 @@ export class MailService {
             pdf,
             tenant: { email: tenant.email, fullName: tenant.full_name },
             landlord: {
-                // contact_email là email liên hệ riêng của tin phòng, có thể để trống
                 email: room.contact_email?.trim() || null,
-                fullName: room.users_rooms_owner_idTousers.full_name,
+                fullName: room.contact_name,
                 contactName: room.contact_name?.trim() || null,
             },
         };
@@ -262,7 +257,7 @@ export class MailService {
                         to: r.email,
                         subject: 'Hợp đồng cho thuê nhà - ThueTro',
                         html: `
-                            <p>Xin chào ${index == 0? r.fullName: landlord.contactName},</p>
+                            <p>Xin chào ${index == 0 ? r.fullName : landlord.contactName},</p>
                             <p>ThueTro gửi bạn hợp đồng cho thuê nhà trong file PDF đính kèm.</p>
                             <p>Trân trọng,<br/>ThueTro</p>
                         `,
@@ -328,7 +323,7 @@ export class MailService {
                 }),
                 prisma.users.findUnique({
                     where: { id: appointment.seeker_id },
-                    select: { full_name: true, email: true },
+                    select: { full_name: true, email: true, phone: true },
                 }),
             ]);
 
