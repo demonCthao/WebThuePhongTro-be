@@ -28,7 +28,6 @@ export class RoomLikesService {
   // Thêm phòng yêu thích
   async create(createRoomLikeDto: CreateRoomLikeDto) {
     const { user_id, room_id } = createRoomLikeDto;
-
     const existingLike = await this.checkLike(user_id, room_id);
 
     if (existingLike) {
@@ -124,7 +123,11 @@ export class RoomLikesService {
         user_id: userId,
       },
       include: {
-        rooms: true,
+        rooms: {
+          include: {
+            room_media: true
+          }
+        },
       },
       orderBy: {
         created_at: 'desc',

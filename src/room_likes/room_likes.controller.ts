@@ -62,4 +62,13 @@ export class RoomLikesController {
   ) {
     return this.roomLikesService.remove(userId, roomId);
   }
+
+    // Bỏ yêu thích phòng
+  @Get('checkLike/:userId/:roomId')
+  checkRoomLike(
+    @Param('userId', ParseIntPipe) userId: number,
+    @Param('roomId', ParseIntPipe) roomId: number,
+  ) {
+    return this.roomLikesService.checkLike(userId, roomId);
+  }
 }
